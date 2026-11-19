@@ -2117,7 +2117,8 @@ class MasterService {
     // for when no key is held goes to `follow_ups`.
     auto ReadReplicaList(const TenantId& tenant_id, const std::string& key,
                          const ObjectMetadata& metadata,
-                         ReadFollowUps& follow_ups)
+                         ReadFollowUps& follow_ups,
+                         AllocatorDescriptorReadContext* read_context = nullptr)
         -> tl::expected<GetReplicaListResponse, ErrorCode>;
     // An admin read of an object, which leaves it as it is.
     auto ReadReplicaListForAdmin(const ObjectMetadata& metadata) const
@@ -2570,10 +2571,12 @@ class MasterService {
     // True while the replica sits on an endpoint in
     // invalid_replica_endpoints_. The read path asks only this, never the set.
     bool IsAwaitingRemount(const Replica& replica) const;
-    bool TryGetReadableReplicaDescriptor(const Replica& replica,
-                                         Replica::Descriptor& descriptor) const;
+    bool TryGetReadableReplicaDescriptor(
+        const Replica& replica, Replica::Descriptor& descriptor,
+        AllocatorDescriptorReadContext* read_context = nullptr) const;
     std::vector<Replica::Descriptor> GetReadableReplicaDescriptors(
-        const ObjectMetadata& metadata) const;
+        const ObjectMetadata& metadata,
+        AllocatorDescriptorReadContext* read_context = nullptr) const;
     bool IsReplicaReadable(const Replica& replica) const;
     bool HasReadableReplica(const ObjectMetadata& metadata) const;
     bool IsEvictableMemoryReplica(const Replica& replica) const;

@@ -1,4 +1,5 @@
 #include "segment.h"
+#include "replica.h"
 
 #include "master_metric_manager.h"
 
@@ -203,6 +204,125 @@ class SegmentTest : public ::testing::Test {
 };
 
 // Mount Segment Operations Tests:
+TEST_F(SegmentTest, CachedDescriptorsRespectUnmountAndEndpointReuse) {
+    SegmentManager manager(BufferAllocatorType::OFFSET);
+    Segment segment;
+    segment.id = generate_uuid();
+    segment.name = "cached_old";
+    segment.base = DEFAULT_CXL_BASE;
+    segment.size = 16 * 1024 * 1024;
+    segment.te_endpoint = "cached_endpoint";
+    const UUID owner = generate_uuid();
+    std::shared_ptr<BufferAllocatorBase> retained;
+    {
+        auto access = manager.getSegmentAccess();
+        ASSERT_EQ(access.MountSegment(segment, SessionFor(owner)),
+                  ErrorCode::OK);
+        retained = access.GetAllocator(segment.id);
+    }
+    std::unique_ptr<AllocatedBuffer> buffer;
+    {
+        auto access = manager.getAllocatorAccess();
+        auto allocators = access.SnapshotAllocatorManager();
+        buffer =
+            allocators.getAllocators(segment.name)->front()->Allocate(1024);
+    }
+    ASSERT_TRUE(buffer);
+    Replica old_replica(std::move(buffer), ReplicaStatus::COMPLETE);
+    AllocatorDescriptorReadContext context;
+    Replica::Descriptor descriptor;
+    ASSERT_TRUE(old_replica.getDescriptorIfAvailable(descriptor, &context));
+    const auto old_address =
+        descriptor.get_memory_descriptor().buffer_descriptor.buffer_address_;
+    std::weak_ptr<BufferAllocatorBase> weak = retained;
+    size_t capacity = 0;
+    {
+        auto access = manager.getSegmentAccess();
+        ASSERT_EQ(access.PrepareUnmountSegment(segment.id, capacity),
+                  ErrorCode::OK);
+        ASSERT_EQ(access.CommitUnmountSegment(segment.id, owner, capacity),
+                  ErrorCode::OK);
+    }
+    EXPECT_FALSE(weak.expired());
+    EXPECT_FALSE(old_replica.getDescriptorIfAvailable(descriptor, &context));
+    retained.reset();
+    EXPECT_TRUE(weak.expired());
+
+    segment.id = generate_uuid();
+    segment.name = "cached_new";
+    segment.base += 2 * segment.size;
+    {
+        auto access = manager.getSegmentAccess();
+        ASSERT_EQ(access.MountSegment(segment, SessionFor(owner)),
+                  ErrorCode::OK);
+    }
+    {
+        auto access = manager.getAllocatorAccess();
+        auto allocators = access.SnapshotAllocatorManager();
+        buffer =
+            allocators.getAllocators(segment.name)->front()->Allocate(1024);
+    }
+    ASSERT_TRUE(buffer);
+    Replica new_replica(std::move(buffer), ReplicaStatus::COMPLETE);
+    ASSERT_TRUE(new_replica.getDescriptorIfAvailable(descriptor, &context));
+    EXPECT_EQ(descriptor.get_memory_descriptor()
+                  .buffer_descriptor.transport_endpoint_,
+              segment.te_endpoint);
+    EXPECT_NE(
+        descriptor.get_memory_descriptor().buffer_descriptor.buffer_address_,
+        old_address);
+    EXPECT_FALSE(old_replica.getDescriptorIfAvailable(descriptor, &context));
+}
+
+TEST_F(SegmentTest, CachedDescriptorRechecksInvalidationDuringTransportRead) {
+    class InvalidatingAllocator : public OffsetBufferAllocator {
+       public:
+        using OffsetBufferAllocator::OffsetBufferAllocator;
+        std::string getTransportEndpoint() const override {
+            if (on_read) on_read();
+            return OffsetBufferAllocator::getTransportEndpoint();
+        }
+        std::function<void()> on_read;
+    };
+    SegmentManager manager(BufferAllocatorType::OFFSET);
+    Segment segment;
+    segment.id = generate_uuid();
+    segment.name = "invalidate_during_descriptor";
+    segment.base = DEFAULT_CXL_BASE;
+    segment.size = 16 * 1024 * 1024;
+    segment.te_endpoint = "invalidate_endpoint";
+    const UUID owner = generate_uuid();
+    auto allocator = std::make_shared<InvalidatingAllocator>(
+        segment.name, segment.base, segment.size, segment.te_endpoint);
+    {
+        auto access = manager.getSegmentAccess();
+        ASSERT_EQ(access.MountSegment(segment, SessionFor(owner)),
+                  ErrorCode::OK);
+        auto original = access.GetAllocator(segment.id);
+        ASSERT_TRUE(access.ReplaceAllocators(
+            {{segment.id, std::move(original), allocator}}));
+    }
+    std::unique_ptr<AllocatedBuffer> buffer;
+    {
+        auto access = manager.getAllocatorAccess();
+        auto allocators = access.SnapshotAllocatorManager();
+        buffer =
+            allocators.getAllocators(segment.name)->front()->Allocate(1024);
+    }
+    ASSERT_TRUE(buffer);
+    Replica replica(std::move(buffer), ReplicaStatus::COMPLETE);
+    allocator->on_read = [&] {
+        auto access = manager.getSegmentAccess();
+        size_t capacity = 0;
+        EXPECT_EQ(access.PrepareUnmountSegment(segment.id, capacity),
+                  ErrorCode::OK);
+    };
+    AllocatorDescriptorReadContext context;
+    Replica::Descriptor descriptor;
+    EXPECT_FALSE(replica.getDescriptorIfAvailable(descriptor, &context));
+    EXPECT_FALSE(replica.is_available());
+}
+
 TEST_F(SegmentTest, MountSegmentSuccess) {
     SegmentManager segment_manager;
     // Create a valid segment and client ID

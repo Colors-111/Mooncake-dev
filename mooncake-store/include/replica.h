@@ -470,6 +470,8 @@ class Replica {
     }
 
     [[nodiscard]] Descriptor get_descriptor() const;
+    [[nodiscard]] Descriptor get_descriptor(
+        AllocatorDescriptorReadContext* read_context) const;
 
     // The endpoint get_descriptor() would send a reader to, without building
     // the descriptor; none for kinds whose descriptor names no endpoint.
@@ -493,10 +495,16 @@ class Replica {
     }
 
     [[nodiscard]] bool getDescriptorIfAvailable(Descriptor& descriptor) const {
+        return getDescriptorIfAvailable(descriptor, nullptr);
+    }
+
+    [[nodiscard]] bool getDescriptorIfAvailable(
+        Descriptor& descriptor,
+        AllocatorDescriptorReadContext* read_context) const {
         if (!is_available()) {
             return false;
         }
-        descriptor = get_descriptor();
+        descriptor = get_descriptor(read_context);
         // Checked again: the storage can go away while the descriptor is
         // built, and a reader must not be handed one that already has.
         return is_available();
@@ -934,6 +942,11 @@ class Replica {
 };
 
 inline Replica::Descriptor Replica::get_descriptor() const {
+    return get_descriptor(nullptr);
+}
+
+inline Replica::Descriptor Replica::get_descriptor(
+    AllocatorDescriptorReadContext* read_context) const {
     Replica::Descriptor desc;
     desc.id = id_;
     desc.status = status_;
@@ -942,8 +955,8 @@ inline Replica::Descriptor Replica::get_descriptor() const {
         const auto& mem_data = std::get<MemoryReplicaData>(data_);
         auto& mem_desc = desc.get_memory_descriptor();
         if (mem_data.buffer) {
-            mem_desc.buffer_descriptor =
-                mem_data.buffer->get_descriptor(&mem_desc.locality);
+            mem_desc.buffer_descriptor = mem_data.buffer->get_descriptor(
+                &mem_desc.locality, read_context);
         } else {
             mem_desc.buffer_descriptor.size_ = 0;
             mem_desc.buffer_descriptor.buffer_address_ = 0;

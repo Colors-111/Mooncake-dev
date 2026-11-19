@@ -92,6 +92,178 @@ TEST_F(BufferAllocatorTest, DescriptorFollowsPublishedAndClearedLocality) {
               locality);
 }
 
+class CountingDescriptorAllocator : public OffsetBufferAllocator {
+   public:
+    using OffsetBufferAllocator::OffsetBufferAllocator;
+    std::string getTransportEndpoint() const override {
+        ++endpoint_reads;
+        return OffsetBufferAllocator::getTransportEndpoint();
+    }
+    mutable size_t endpoint_reads{0};
+};
+
+TEST_F(BufferAllocatorTest, ReadContextCachesOnlyAllocatorTransportValues) {
+    auto allocator = std::make_shared<CountingDescriptorAllocator>(
+        "snapshot", 0x100000000ULL, 16 * 1024 * 1024, "endpoint");
+    auto first = allocator->allocate(1024);
+    auto second = allocator->allocate(2048);
+    ASSERT_TRUE(first);
+    ASSERT_TRUE(second);
+    AllocatorDescriptorReadContext context;
+    context.BeginKey(0);
+    auto a = first->get_descriptor(nullptr, &context);
+    auto b = second->get_descriptor(nullptr, &context);
+    EXPECT_EQ(a.transport_endpoint_, "endpoint");
+    EXPECT_EQ(b.transport_endpoint_, "endpoint");
+    EXPECT_NE(a.buffer_address_, b.buffer_address_);
+    EXPECT_EQ(a.size_, 1024u);
+    EXPECT_EQ(b.size_, 2048u);
+    EXPECT_EQ(allocator->endpoint_reads, 1u);
+    EXPECT_EQ(allocator.use_count(), 1);
+    context.BeginKey(64);
+    EXPECT_EQ(first->get_descriptor(nullptr, &context).transport_endpoint_,
+              "endpoint");
+    EXPECT_EQ(allocator->endpoint_reads, 2u);
+}
+
+TEST_F(BufferAllocatorTest, ReadContextSeparatesOwnersWithTheSameEndpoint) {
+    auto first = std::make_shared<CountingDescriptorAllocator>(
+        "first", 0x100000000ULL, 16 * 1024 * 1024, "reused");
+    auto second = std::make_shared<CountingDescriptorAllocator>(
+        "second", 0x200000000ULL, 16 * 1024 * 1024, "reused");
+    const SegmentLocality a{1, {"mlx5_a"}};
+    const SegmentLocality b{2, {"mlx5_b"}};
+    first->SetLocality(a);
+    second->SetLocality(b);
+    auto buffer_a = first->allocate(1024);
+    auto buffer_b = second->allocate(1024);
+    AllocatorDescriptorReadContext context;
+    std::optional<SegmentLocality> locality;
+    (void)buffer_a->get_descriptor(&locality, &context);
+    EXPECT_EQ(locality, a);
+    (void)buffer_b->get_descriptor(&locality, &context);
+    EXPECT_EQ(locality, b);
+    (void)buffer_a->get_descriptor(&locality, &context);
+    EXPECT_EQ(locality, a);
+    EXPECT_EQ(first->endpoint_reads, 1u);
+    EXPECT_EQ(second->endpoint_reads, 1u);
+}
+
+TEST_F(BufferAllocatorTest, ReadContextObservesLocalityPublicationAndClear) {
+    auto allocator = std::make_shared<CountingDescriptorAllocator>(
+        "snapshot", 0x100000000ULL, 16 * 1024 * 1024, "endpoint");
+    auto buffer = allocator->allocate(1024);
+    AllocatorDescriptorReadContext context;
+    std::optional<SegmentLocality> locality;
+    (void)buffer->get_descriptor(&locality, &context);
+    EXPECT_FALSE(locality);
+    const SegmentLocality a{1, {"mlx5_a"}};
+    const SegmentLocality b{2, {"mlx5_b"}};
+    allocator->SetLocality(a);
+    (void)buffer->get_descriptor(&locality, &context);
+    EXPECT_EQ(locality, a);
+    allocator->SetLocality(std::nullopt);
+    (void)buffer->get_descriptor(&locality, &context);
+    EXPECT_FALSE(locality);
+    allocator->SetLocality(b);
+    (void)buffer->get_descriptor(&locality, &context);
+    EXPECT_EQ(locality, b);
+    EXPECT_EQ(allocator->endpoint_reads, 1u);
+}
+
+TEST_F(BufferAllocatorTest, ReadContextDoesNotKeepAnExpiredAllocatorAlive) {
+    auto allocator = std::make_shared<CountingDescriptorAllocator>(
+        "snapshot", 0x100000000ULL, 16 * 1024 * 1024, "endpoint");
+    auto buffer = allocator->allocate(1024);
+    Replica replica(std::move(buffer), ReplicaStatus::COMPLETE);
+    AllocatorDescriptorReadContext context;
+    Replica::Descriptor descriptor;
+    ASSERT_TRUE(replica.getDescriptorIfAvailable(descriptor, &context));
+    std::weak_ptr<BufferAllocatorBase> weak = allocator;
+    allocator.reset();
+    EXPECT_TRUE(weak.expired());
+    EXPECT_FALSE(replica.getDescriptorIfAvailable(descriptor, &context));
+    std::string endpoint = "stale";
+    std::optional<SegmentLocality> locality{SegmentLocality{1, {"mlx5_a"}}};
+    EXPECT_FALSE(context.ReadTransportInfo(weak, endpoint, &locality));
+    EXPECT_TRUE(endpoint.empty());
+    EXPECT_FALSE(locality);
+}
+
+TEST_F(BufferAllocatorTest,
+       ReadContextLocalityStaysWholeDuringConcurrentUpdates) {
+    auto allocator = std::make_shared<CountingDescriptorAllocator>(
+        "snapshot", 0x100000000ULL, 16 * 1024 * 1024, "endpoint");
+    auto buffer = allocator->allocate(1024);
+    AllocatorDescriptorReadContext context;
+    const SegmentLocality a{1, {"mlx5_a"}};
+    const SegmentLocality b{2, {"mlx5_b"}};
+    std::atomic<bool> go{false};
+    std::thread publisher([&] {
+        while (!go.load(std::memory_order_acquire)) std::this_thread::yield();
+        for (size_t i = 0; i < 1000; ++i) {
+            allocator->SetLocality(a);
+            allocator->SetLocality(std::nullopt);
+            allocator->SetLocality(b);
+        }
+    });
+    go.store(true, std::memory_order_release);
+    for (size_t i = 0; i < 1000; ++i) {
+        std::optional<SegmentLocality> locality;
+        (void)buffer->get_descriptor(&locality, &context);
+        EXPECT_TRUE(!locality || *locality == a || *locality == b);
+    }
+    publisher.join();
+    std::optional<SegmentLocality> locality;
+    (void)buffer->get_descriptor(&locality, &context);
+    EXPECT_EQ(locality, b);
+    EXPECT_EQ(allocator->endpoint_reads, 1u);
+}
+
+TEST_F(BufferAllocatorTest, ReadContextBypassesLowReuseUntilTheNextWindow) {
+    std::vector<std::shared_ptr<CountingDescriptorAllocator>> allocators;
+    std::vector<std::unique_ptr<AllocatedBuffer>> buffers;
+    AllocatorDescriptorReadContext context;
+    for (size_t i = 0; i < 9; ++i) {
+        auto allocator = std::make_shared<CountingDescriptorAllocator>(
+            std::to_string(i), 0x100000000ULL + i * 0x10000000ULL,
+            16 * 1024 * 1024, std::to_string(i));
+        buffers.push_back(allocator->allocate(1024));
+        allocators.push_back(std::move(allocator));
+        EXPECT_EQ(buffers.back()
+                      ->get_descriptor(nullptr, &context)
+                      .transport_endpoint_,
+                  std::to_string(i));
+    }
+    (void)buffers.front()->get_descriptor(nullptr, &context);
+    (void)buffers.back()->get_descriptor(nullptr, &context);
+    // The ninth distinct owner bypasses caching for the rest of this window.
+    EXPECT_EQ(allocators.front()->endpoint_reads, 2u);
+    EXPECT_EQ(allocators.back()->endpoint_reads, 2u);
+    context.BeginKey(64);
+    (void)buffers.front()->get_descriptor(nullptr, &context);
+    (void)buffers.front()->get_descriptor(nullptr, &context);
+    EXPECT_EQ(allocators.front()->endpoint_reads, 3u);
+    for (const auto& allocator : allocators) {
+        EXPECT_EQ(allocator.use_count(), 1);
+    }
+}
+
+TEST_F(BufferAllocatorTest, ReadContextPreservesThePerBufferCxlEndpoint) {
+    auto allocator = std::make_shared<CountingDescriptorAllocator>(
+        "snapshot", 0x100000000ULL, 16 * 1024 * 1024, "endpoint");
+    auto first = allocator->allocate(1024);
+    auto second = allocator->allocate(2048);
+    AllocatorDescriptorReadContext context;
+    EXPECT_EQ(first->get_descriptor(nullptr, &context).transport_endpoint_,
+              "endpoint");
+    second->change_to_cxl("cxl_alias");
+    auto descriptor = second->get_descriptor(nullptr, &context);
+    EXPECT_EQ(descriptor.protocol_, "cxl");
+    EXPECT_EQ(descriptor.transport_endpoint_, "cxl_alias");
+    EXPECT_EQ(allocator->endpoint_reads, 1u);
+}
+
 // Test basic allocation and deallocation functionality
 TEST_F(BufferAllocatorTest, AllocateAndDeallocate) {
     for (const auto& allocator_type : allocator_types_) {

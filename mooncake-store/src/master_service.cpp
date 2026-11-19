@@ -5839,20 +5839,23 @@ bool MasterService::IsAwaitingRemount(const Replica& replica) const {
 }
 
 bool MasterService::TryGetReadableReplicaDescriptor(
-    const Replica& replica, Replica::Descriptor& descriptor) const {
+    const Replica& replica, Replica::Descriptor& descriptor,
+    AllocatorDescriptorReadContext* read_context) const {
     return IsReplicaReadable(replica) &&
-           replica.getDescriptorIfAvailable(descriptor);
+           replica.getDescriptorIfAvailable(descriptor, read_context);
 }
 
 std::vector<Replica::Descriptor> MasterService::GetReadableReplicaDescriptors(
-    const ObjectMetadata& metadata) const {
+    const ObjectMetadata& metadata,
+    AllocatorDescriptorReadContext* read_context) const {
     std::vector<Replica::Descriptor> descriptors;
     descriptors.reserve(metadata.CountReplicas());
     metadata.VisitReplicas(
         [](const Replica&) { return true; },
-        [this, &descriptors](const Replica& replica) {
+        [this, &descriptors, read_context](const Replica& replica) {
             Replica::Descriptor descriptor;
-            if (TryGetReadableReplicaDescriptor(replica, descriptor)) {
+            if (TryGetReadableReplicaDescriptor(replica, descriptor,
+                                                read_context)) {
                 descriptors.push_back(std::move(descriptor));
             }
         });
@@ -5942,12 +5945,12 @@ auto MasterService::GetReplicaList(const std::string& key,
     return resp;
 }
 
-auto MasterService::ReadReplicaList(const TenantId& tenant_id,
-                                    const std::string& key,
-                                    const ObjectMetadata& metadata,
-                                    ReadFollowUps& follow_ups)
+auto MasterService::ReadReplicaList(
+    const TenantId& tenant_id, const std::string& key,
+    const ObjectMetadata& metadata, ReadFollowUps& follow_ups,
+    AllocatorDescriptorReadContext* read_context)
     -> tl::expected<GetReplicaListResponse, ErrorCode> {
-    auto replica_list = GetReadableReplicaDescriptors(metadata);
+    auto replica_list = GetReadableReplicaDescriptors(metadata, read_context);
     if (dfs_allocator_) {
         for (const auto& replica : replica_list) {
             if (replica.is_dfs_replica()) {
@@ -6077,8 +6080,10 @@ MasterService::BatchGetReplicaList(const std::vector<std::string>& keys,
 
     const TenantId& normalized_tenant = ResolveRequestTenantId(tenant_id);
     ReadFollowUps follow_ups;
+    AllocatorDescriptorReadContext read_context;
     std::shared_lock<std::shared_mutex> shared_lock(master_state_mutex_);
     for (size_t i = 0; i < keys.size(); ++i) {
+        read_context.BeginKey(i);
         MasterMetricManager::instance().inc_total_get_nums();
         MetadataAccessorRO accessor(this, normalized_tenant, keys[i]);
         if (!accessor.Exists()) {
@@ -6086,7 +6091,7 @@ MasterService::BatchGetReplicaList(const std::vector<std::string>& keys,
             continue;
         }
         results[i] = ReadReplicaList(normalized_tenant, keys[i], accessor.Get(),
-                                     follow_ups);
+                                     follow_ups, &read_context);
     }
     follow_ups.Run(*this);
     return results;

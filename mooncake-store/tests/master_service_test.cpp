@@ -4360,6 +4360,53 @@ TEST_F(MasterServiceTest, ClientOffboardingRetryPolicy) {
     EXPECT_TRUE(ClientOffboardingShouldAlertForTest(11));
 }
 
+class CountingTransportOffsetAllocator : public OffsetBufferAllocator {
+   public:
+    using OffsetBufferAllocator::OffsetBufferAllocator;
+
+    std::string getTransportEndpoint() const override {
+        endpoint_reads.fetch_add(1, std::memory_order_relaxed);
+        return OffsetBufferAllocator::getTransportEndpoint();
+    }
+
+    mutable std::atomic<size_t> endpoint_reads{0};
+};
+
+TEST_F(MasterServiceTest, BatchGetSharesTransportSnapshotsWithinEachWindow) {
+    MasterService service(MasterServiceConfig::builder()
+                              .set_memory_allocator(BufferAllocatorType::OFFSET)
+                              .build());
+    const UUID owner = generate_uuid();
+    const auto segment = MakeSegment("batch_transport_snapshot");
+    ASSERT_TRUE(service.MountSegment(segment, owner));
+    auto allocator = std::make_shared<CountingTransportOffsetAllocator>(
+        segment.name, segment.base, segment.size, segment.te_endpoint);
+    {
+        auto access =
+            MasterServiceTestPeer::SegmentManager(service).getSegmentAccess();
+        auto original = access.GetAllocator(segment.id);
+        ASSERT_TRUE(access.ReplaceAllocators(
+            {{segment.id, std::move(original), allocator}}));
+    }
+    std::vector<std::string> keys;
+    for (size_t i = 0; i < 130; ++i) {
+        keys.push_back(PutObjectOnSegment(service, owner, segment.name));
+    }
+    allocator->endpoint_reads.store(0, std::memory_order_relaxed);
+    auto results = service.BatchGetReplicaList(keys, TenantId::Default());
+    ASSERT_EQ(results.size(), keys.size());
+    for (const auto& result : results) {
+        ASSERT_TRUE(result);
+        ASSERT_EQ(result->replicas.size(), 1u);
+        EXPECT_EQ(result->replicas[0]
+                      .get_memory_descriptor()
+                      .buffer_descriptor.transport_endpoint_,
+                  segment.te_endpoint);
+    }
+    // The request refreshes transport information once per 64-key window.
+    EXPECT_EQ(allocator->endpoint_reads.load(std::memory_order_relaxed), 3u);
+}
+
 TEST_F(MasterServiceTest,
        UnmountInvalidatesRetainedSnapshotWithSameNameSurvivor) {
     MasterService service(MasterServiceConfig::builder()

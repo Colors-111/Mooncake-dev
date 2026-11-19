@@ -127,15 +127,96 @@ bool AllocatedBuffer::copyTransferProtocolFrom(const AllocatedBuffer& source) {
     return true;
 }
 
+void AllocatorDescriptorReadContext::RefreshLocality(Entry& entry) {
+    // Stamp the revision sampled BEFORE the value. If a publication races
+    // with this read, the next hit refreshes again instead of retaining a
+    // stale value stamped with a later revision.
+    const auto revision =
+        entry.publication->revision.load(std::memory_order_acquire);
+    if (entry.locality_loaded && entry.revision == revision) return;
+    const auto handle =
+        entry.publication->has_value.load(std::memory_order_acquire)
+            ? std::atomic_load_explicit(&entry.publication->value,
+                                        std::memory_order_acquire)
+            : nullptr;
+    entry.locality =
+        handle ? std::optional<SegmentLocality>(*handle) : std::nullopt;
+    entry.revision = revision;
+    entry.locality_loaded = true;
+}
+
+bool AllocatorDescriptorReadContext::ReadTransportInfo(
+    const std::weak_ptr<BufferAllocatorBase>& allocator, std::string& endpoint,
+    std::optional<SegmentLocality>* locality) {
+    // A low-reuse window uses the caller's original allocator read path.
+    if (bypass_) return false;
+    if (allocator.expired()) {
+        endpoint.clear();
+        if (locality) locality->reset();
+        return false;
+    }
+    // Compare ownership identities without copying weak_ptrs or touching
+    // their counts. Keep the small inline array sorted so low-reuse batches
+    // do not linearly scan every cached allocator for every key.
+    const auto end = entries_.begin() + size_;
+    const auto found =
+        std::lower_bound(entries_.begin(), end, allocator,
+                         [](const Entry& entry, const auto& owner) {
+                             return entry.owner.owner_before(owner);
+                         });
+    if (found != end && !allocator.owner_before(found->owner)) {
+        endpoint = found->endpoint;
+        if (locality) {
+            RefreshLocality(*found);
+            *locality = found->locality;
+        }
+        return true;
+    }
+
+    auto owner = allocator.lock();
+    if (!owner) {
+        endpoint.clear();
+        if (locality) locality->reset();
+        return false;
+    }
+    endpoint = owner->getTransportEndpoint();
+    if (size_ == kMaxAllocators) {
+        bypass_ = true;
+        if (locality) *locality = owner->GetLocality();
+        return true;
+    }
+    Entry entry;
+    entry.owner = allocator;
+    entry.endpoint = endpoint;
+    entry.publication = owner->locality_publication_;
+    if (locality) {
+        RefreshLocality(entry);
+        *locality = entry.locality;
+    }
+    std::move_backward(found, end, end + 1);
+    *found = std::move(entry);
+    ++size_;
+    // owner dies here; only its independent locality publication survives.
+    return true;
+}
+
 std::string AllocatedBuffer::getTransportEndpoint(
     std::optional<SegmentLocality>* locality) const {
-    auto alloc = allocator_.lock();
+    return getTransportEndpoint(locality, nullptr);
+}
+
+std::string AllocatedBuffer::getTransportEndpoint(
+    std::optional<SegmentLocality>* locality,
+    AllocatorDescriptorReadContext* read_context) const {
     std::string endpoint;
-    if (alloc) {
-        endpoint = alloc->getTransportEndpoint();
-        if (locality) *locality = alloc->GetLocality();
-    } else {
-        LOG(ERROR) << "allocator=expired_or_null in getTransportEndpoint";
+    if (!read_context ||
+        !read_context->ReadTransportInfo(allocator_, endpoint, locality)) {
+        if (auto alloc = allocator_.lock()) {
+            endpoint = alloc->getTransportEndpoint();
+            if (locality) *locality = alloc->GetLocality();
+        } else {
+            LOG(ERROR) << "allocator=expired_or_null in getTransportEndpoint";
+        }
     }
 
     if (this->protocol == "cxl") {
@@ -147,9 +228,15 @@ std::string AllocatedBuffer::getTransportEndpoint(
 // Implementation of get_descriptor
 AllocatedBuffer::Descriptor AllocatedBuffer::get_descriptor(
     std::optional<SegmentLocality>* locality) const {
+    return get_descriptor(locality, nullptr);
+}
+
+AllocatedBuffer::Descriptor AllocatedBuffer::get_descriptor(
+    std::optional<SegmentLocality>* locality,
+    AllocatorDescriptorReadContext* read_context) const {
     return {static_cast<uint64_t>(size()),
             reinterpret_cast<uintptr_t>(buffer_ptr_), this->protocol,
-            getTransportEndpoint(locality)};
+            getTransportEndpoint(locality, read_context)};
 }
 
 void AllocatedBuffer::change_to_cxl(std::string client_segment_name) {

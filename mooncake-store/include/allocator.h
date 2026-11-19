@@ -1,6 +1,7 @@
 #ifndef BUFFER_ALLOCATOR_H
 #define BUFFER_ALLOCATOR_H
 
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <limits>
@@ -47,6 +48,7 @@ static constexpr size_t kAllocatorUnknownFreeSpace =
 class BufferAllocatorBase;
 class Replica;
 class SegmentAllocatorRegistration;
+class AllocatorDescriptorReadContext;
 
 // Shared ownership of a segment incarnation, including its client session.
 // Copies retain the current generation, not future session replacements.
@@ -134,12 +136,18 @@ class AllocatedBuffer {
     // Serialize the buffer into a descriptor for transfer
     [[nodiscard]] Descriptor get_descriptor(
         std::optional<SegmentLocality>* locality = nullptr) const;
+    [[nodiscard]] Descriptor get_descriptor(
+        std::optional<SegmentLocality>* locality,
+        AllocatorDescriptorReadContext* read_context) const;
 
     [[nodiscard]] std::string getSegmentName() const noexcept;
 
     // The endpoint a reader transfers from, as get_descriptor() reports it.
     [[nodiscard]] std::string getTransportEndpoint(
         std::optional<SegmentLocality>* locality = nullptr) const;
+    [[nodiscard]] std::string getTransportEndpoint(
+        std::optional<SegmentLocality>* locality,
+        AllocatorDescriptorReadContext* read_context) const;
 
     // Friend declaration for operator<<
     friend std::ostream& operator<<(std::ostream& os,
@@ -196,17 +204,27 @@ class BufferAllocatorBase {
     // Publish an immutable value; legacy remounts may enrich unknown locality.
     void SetLocality(std::optional<SegmentLocality> locality) {
         std::atomic_store_explicit(
-            &locality_,
+            &locality_publication_->value,
             locality
                 ? std::make_shared<const SegmentLocality>(std::move(*locality))
                 : nullptr,
             std::memory_order_release);
         // Monotonic: a concurrent clear must not hide a later publication.
-        if (locality) has_locality_.store(true, std::memory_order_release);
+        if (locality) {
+            locality_publication_->has_value.store(true,
+                                                   std::memory_order_release);
+        }
+        // Publish after the value, so a reader observing this revision also
+        // observes the preceding update. Read contexts keep only this metadata,
+        // never a strong reference to the allocator itself.
+        locality_publication_->revision.fetch_add(1, std::memory_order_release);
     }
     std::shared_ptr<const SegmentLocality> GetLocalityHandle() const {
-        if (!has_locality_.load(std::memory_order_acquire)) return nullptr;
-        return std::atomic_load_explicit(&locality_, std::memory_order_acquire);
+        if (!locality_publication_->has_value.load(std::memory_order_acquire)) {
+            return nullptr;
+        }
+        return std::atomic_load_explicit(&locality_publication_->value,
+                                         std::memory_order_acquire);
     }
     std::optional<SegmentLocality> GetLocality() const {
         const auto locality = GetLocalityHandle();
@@ -244,10 +262,56 @@ class BufferAllocatorBase {
     }
 
    private:
+    friend class AllocatorDescriptorReadContext;
+    struct LocalityPublication {
+        std::shared_ptr<const SegmentLocality> value;
+        std::atomic<uint64_t> revision{0};
+        std::atomic<bool> has_value{false};
+    };
+
     std::atomic_size_t cur_size_{0};
     std::unique_ptr<StorageUsageRegistration> usage_registration_;
-    std::shared_ptr<const SegmentLocality> locality_;
-    std::atomic<bool> has_locality_{false};
+    const std::shared_ptr<LocalityPublication> locality_publication_{
+        std::make_shared<LocalityPublication>()};
+};
+
+// A BatchGet-only transport snapshot. Cache ownership identities and values,
+// not allocator owners, so unmount can still destroy an allocator immediately.
+// All replica and buffer validity checks remain outside this cache.
+class AllocatorDescriptorReadContext {
+   public:
+    void BeginKey(size_t index) {
+        if (index % kKeysPerWindow == 0) {
+            for (size_t i = 0; i < size_; ++i) entries_[i] = Entry{};
+            size_ = 0;
+            bypass_ = false;
+        }
+    }
+
+    bool ReadTransportInfo(const std::weak_ptr<BufferAllocatorBase>& allocator,
+                           std::string& endpoint,
+                           std::optional<SegmentLocality>* locality);
+
+   private:
+    static constexpr size_t kKeysPerWindow = 64;
+    // Inline storage bounds work and avoids a heap node for every miss when
+    // a batch spans many allocators. An overflow bypasses the cache until the
+    // next window, avoiding repeated lookups in low-reuse batches.
+    static constexpr size_t kMaxAllocators = 8;
+    struct Entry {
+        std::weak_ptr<BufferAllocatorBase> owner;
+        std::string endpoint;
+        std::shared_ptr<const BufferAllocatorBase::LocalityPublication>
+            publication;
+        std::optional<SegmentLocality> locality;
+        uint64_t revision{0};
+        bool locality_loaded{false};
+    };
+
+    static void RefreshLocality(Entry& entry);
+    std::array<Entry, kMaxAllocators> entries_;
+    size_t size_{0};
+    bool bypass_{false};
 };
 
 /**
