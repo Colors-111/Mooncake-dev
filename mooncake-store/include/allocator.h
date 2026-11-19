@@ -53,27 +53,26 @@ class SegmentAllocatorRegistration;
 // This is the state a buffer carries: which incarnation it belongs to and
 // whether that incarnation is still alive. Whether the segment currently
 // accepts new allocations belongs to SegmentAllocatorRegistration instead.
+// Default construction yields an unbound lifetime with no heap allocation for
+// standalone buffers whose validity follows their allocator alone.
 class SegmentLifetime {
    public:
-    explicit SegmentLifetime(ClientSessionSharedPtr session = nullptr);
-    SegmentLifetime(const SegmentLifetime& other) noexcept;
-    SegmentLifetime& operator=(const SegmentLifetime& other) noexcept;
+    SegmentLifetime() noexcept = default;
+    explicit SegmentLifetime(ClientSessionSharedPtr session);
 
-    [[nodiscard]] bool isAvailable() const;
-    [[nodiscard]] bool isServing() const;
-    [[nodiscard]] bool operator==(const SegmentLifetime& other) const;
+    // Resource validity is independent of whether the owner currently serves.
+    // SUSPECTED sessions retain valid resources for recovery.
+    [[nodiscard]] bool isValid() const noexcept;
+    [[nodiscard]] bool isServing() const noexcept;
 
    private:
     friend class AllocatedBuffer;
     friend class SegmentAllocatorRegistration;
-    [[nodiscard]] ClientSessionSharedPtr getClientSession() const;
-    // Mutations are serialized by the segment lock. Readers, including copies
-    // held by detached allocator snapshots, may run concurrently.
-    void BindSession(ClientSessionSharedPtr session);
-    void Invalidate();
     struct State;
-    std::shared_ptr<State> Snapshot() const;
-    AtomicSharedPtr<State> state_;
+    [[nodiscard]] const ClientSessionSharedPtr& getClientSession()
+        const noexcept;
+    void Invalidate() noexcept;
+    std::shared_ptr<State> state_;
 };
 
 class AllocatedBuffer {
@@ -107,7 +106,7 @@ class AllocatedBuffer {
     [[nodiscard]] std::size_t size() const noexcept { return this->size_; }
 
     [[nodiscard]] bool isAllocatorValid() const {
-        return !allocator_.expired() && segment_lifetime_.isAvailable();
+        return !allocator_.expired() && segment_lifetime_.isValid();
     }
 
     [[nodiscard]] std::shared_ptr<BufferAllocatorBase> getAllocator() const {
@@ -118,6 +117,8 @@ class AllocatedBuffer {
         return !allocator_.expired() && segment_lifetime_.isServing();
     }
 
+    // Bind before publication, or while excluding readers of this buffer.
+    // Later session changes update the registration, not this fixed snapshot.
     void bindSegmentLifetime(SegmentLifetime lifetime) {
         segment_lifetime_ = std::move(lifetime);
     }
@@ -125,7 +126,8 @@ class AllocatedBuffer {
     // Preserve the owning session's identity for replica affiliation checks
     // and source admission; a client UUID alone cannot distinguish
     // re-registers.
-    [[nodiscard]] ClientSessionSharedPtr getClientSession() const {
+    [[nodiscard]] const ClientSessionSharedPtr& getClientSession()
+        const noexcept {
         return segment_lifetime_.getClientSession();
     }
 
@@ -160,7 +162,8 @@ class AllocatedBuffer {
     bool copyTransferProtocolFrom(const AllocatedBuffer& source);
 
     std::weak_ptr<BufferAllocatorBase> allocator_;
-    // SegmentLifetime synchronizes session rebinding with concurrent readers.
+    // Set before publication; its validity is atomic and its owner session is
+    // immutable.
     SegmentLifetime segment_lifetime_;
     std::string segment_name_;
     void* buffer_ptr_{nullptr};

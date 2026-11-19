@@ -1155,7 +1155,7 @@ auto MasterService::MountSegment(const Segment& segment, const UUID& client_id)
                                   << ", action=mount_segment, segment_name="
                                   << segment.name;
                         mount_result = segment_access.MountSegment(
-                            segment, client_id, registration->Session());
+                            segment, registration->Session());
                     }
                 }
             }
@@ -1359,12 +1359,10 @@ auto MasterService::ReMountSegment(const std::vector<Segment>& segments,
                 }
             }
             if (remount_error == ErrorCode::OK) {
-                remount_error = segment_access.ReMountSegment(segments,
-                                                              client_id,
-                                                              owner_session);
+                remount_error =
+                    segment_access.ReMountSegment(segments, owner_session);
             }
             if (remount_error == ErrorCode::OK) {
-                segment_access.BindClientSession(client_id, owner_session);
                 for (const auto& segment : segments) {
                     auto allocator = segment_access.GetAllocator(segment.id);
                     Segment authoritative;
@@ -1534,19 +1532,20 @@ auto MasterService::ReMountSegment(const std::vector<Segment>& segments,
                 segment_manager_.getSegmentAccess();
             allocators_replaced =
                 segment_access.ReplaceAllocators(allocator_replacements);
+            if (allocators_replaced) {
+                // Publish the immutable owner only after allocator import
+                // succeeds. A failed remount must not retire the old lifetime.
+                segment_access.BindClientSession(owner_session);
+                for (auto& restore : restores) {
+                    for (auto& buffer : restore.buffers) {
+                        segment_access.BindBufferToSegment(restore.segment.id,
+                                                           *buffer);
+                    }
+                }
+            }
         }
         if (!allocators_replaced) {
             return fail_remount(ErrorCode::INTERNAL_ERROR);
-        }
-        {
-            ScopedSegmentAccess segment_access =
-                segment_manager_.getSegmentAccess();
-            for (auto& restore : restores) {
-                for (auto& buffer : restore.buffers) {
-                    segment_access.BindBufferToSegment(restore.segment.id,
-                                                       *buffer);
-                }
-            }
         }
         for (auto& restore : restores) {
             if (restore.imported_size != 0) {
