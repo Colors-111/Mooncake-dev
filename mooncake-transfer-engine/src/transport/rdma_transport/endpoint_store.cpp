@@ -48,11 +48,14 @@ std::shared_ptr<RdmaEndPoint> FIFOEndpointStore::getEndpointByPtr(
 
 std::shared_ptr<RdmaEndPoint> FIFOEndpointStore::insertEndpoint(
     const std::string &peer_nic_path, RdmaContext *context, ibv_cq *cq) {
-    RWSpinlock::WriteGuard guard(endpoint_map_lock_);
-    if (endpoint_map_.find(peer_nic_path) != endpoint_map_.end()) {
-        LOG(INFO) << "Endpoint " << peer_nic_path
-                  << " already exists in FIFOEndpointStore";
-        return endpoint_map_[peer_nic_path];
+    {
+        RWSpinlock::ReadGuard guard(endpoint_map_lock_);
+        auto iter = endpoint_map_.find(peer_nic_path);
+        if (iter != endpoint_map_.end()) {
+            LOG(INFO) << "Endpoint " << peer_nic_path
+                      << " already exists in FIFOEndpointStore";
+            return iter->second;
+        }
     }
     if (!cq) {
         LOG(ERROR) << "Cannot insert endpoint " << peer_nic_path
@@ -67,11 +70,20 @@ std::shared_ptr<RdmaEndPoint> FIFOEndpointStore::insertEndpoint(
     auto &config = globalConfig();
     int ret = endpoint->construct(cq, config.num_qp_per_ep, config.max_sge,
                                   config.max_wr, config.max_inline);
+    if (!ret) endpoint->setPeerNicPath(peer_nic_path);
+
+    // The candidate is constructed before taking the lock so readers and
+    // other creators are not blocked by QP and notification allocation.
+    // On a duplicate, destroy the unpublished candidate after unlocking.
+    RWSpinlock::WriteGuard guard(endpoint_map_lock_);
+    if (auto iter = endpoint_map_.find(peer_nic_path);
+        iter != endpoint_map_.end()) {
+        return iter->second;
+    }
     if (ret) return nullptr;
 
     while (this->getSize() >= max_size_) evictEndpoint();
 
-    endpoint->setPeerNicPath(peer_nic_path);
     endpoint_map_[peer_nic_path] = endpoint;
     fifo_list_.push_back(peer_nic_path);
     auto it = fifo_list_.end();
@@ -226,11 +238,14 @@ std::shared_ptr<RdmaEndPoint> SIEVEEndpointStore::getEndpointByPtr(
 
 std::shared_ptr<RdmaEndPoint> SIEVEEndpointStore::insertEndpoint(
     const std::string &peer_nic_path, RdmaContext *context, ibv_cq *cq) {
-    RWSpinlock::WriteGuard guard(endpoint_map_lock_);
-    if (endpoint_map_.find(peer_nic_path) != endpoint_map_.end()) {
-        LOG(INFO) << "Endpoint " << peer_nic_path
-                  << " already exists in SIEVEEndpointStore";
-        return endpoint_map_[peer_nic_path].first;
+    {
+        RWSpinlock::ReadGuard guard(endpoint_map_lock_);
+        auto iter = endpoint_map_.find(peer_nic_path);
+        if (iter != endpoint_map_.end()) {
+            LOG(INFO) << "Endpoint " << peer_nic_path
+                      << " already exists in SIEVEEndpointStore";
+            return iter->second.first;
+        }
     }
     if (!cq) {
         LOG(ERROR) << "Cannot insert endpoint " << peer_nic_path
@@ -245,11 +260,20 @@ std::shared_ptr<RdmaEndPoint> SIEVEEndpointStore::insertEndpoint(
     auto &config = globalConfig();
     int ret = endpoint->construct(cq, config.num_qp_per_ep, config.max_sge,
                                   config.max_wr, config.max_inline);
+    if (!ret) endpoint->setPeerNicPath(peer_nic_path);
+
+    // The candidate is constructed before taking the lock so readers and
+    // other creators are not blocked by QP and notification allocation.
+    // On a duplicate, destroy the unpublished candidate after unlocking.
+    RWSpinlock::WriteGuard guard(endpoint_map_lock_);
+    if (auto iter = endpoint_map_.find(peer_nic_path);
+        iter != endpoint_map_.end()) {
+        return iter->second.first;
+    }
     if (ret) return nullptr;
 
     while (this->getSize() >= max_size_) evictEndpoint();
 
-    endpoint->setPeerNicPath(peer_nic_path);
     endpoint_map_[peer_nic_path] = std::make_pair(endpoint, true);
     fifo_list_.push_front(peer_nic_path);
     fifo_map_[peer_nic_path] = fifo_list_.begin();
