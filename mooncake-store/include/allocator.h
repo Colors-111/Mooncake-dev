@@ -61,6 +61,12 @@ class SegmentLifetime {
    public:
     SegmentLifetime() noexcept = default;
     explicit SegmentLifetime(ClientSessionSharedPtr session);
+    // A segment incarnation with no owning session yet, such as a
+    // standby-restored segment awaiting remount. Replicas bound to it stay
+    // valid until replaced or released, and serve reads only while `serving`.
+    static SegmentLifetime Standby(bool serving);
+
+    void SetServing(bool serving) noexcept;
 
     // Resource validity is independent of whether the owner currently serves.
     // SUSPECTED sessions retain valid resources for recovery.
@@ -506,6 +512,19 @@ CreateBufferAllocator(BufferAllocatorType allocator_type,
                       std::string segment_name, size_t base, size_t size,
                       std::string transport_endpoint,
                       ReplicaType replica_type = ReplicaType::MEMORY);
+
+struct RestoredBufferAllocator {
+    // Declared before `buffers` so unwinding destroys buffers before releasing
+    // the allocator they reference.
+    std::shared_ptr<BufferAllocatorBase> allocator;
+    std::vector<std::unique_ptr<AllocatedBuffer>> buffers;
+};
+
+tl::expected<RestoredBufferAllocator, ErrorCode> ImportBufferAllocator(
+    BufferAllocatorType allocator_type, std::string segment_name, size_t base,
+    size_t size, std::string transport_endpoint,
+    const std::vector<LiveAllocation>& allocations,
+    ReplicaType replica_type = ReplicaType::MEMORY);
 
 // The main difference is that it allocates real memory and returns it, while
 // BufferAllocator allocates an address
