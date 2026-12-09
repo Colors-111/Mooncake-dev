@@ -151,6 +151,8 @@ class RdmaEndPoint : public std::enable_shared_from_this<RdmaEndPoint> {
     bool finishDestroy();
 
    private:
+    Transport::Slice::RdmaCompletionToken autoGidCompletionTokenLocked() const;
+
     // Match TENT: fixed capacity and native-endian length-prefixed strings.
     // Layout: uint32 name_length, name, uint32 message_length, message.
     static constexpr size_t kNotifySlots = 256;
