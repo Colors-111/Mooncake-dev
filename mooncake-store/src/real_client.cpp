@@ -1912,6 +1912,36 @@ int RealClient::initAll(const std::string &protocol_,
         initAll_internal(protocol_, device_name, mount_segment_size));
 }
 
+int RealClient::start_rdma_endpoint_warmup() {
+    std::lock_guard lock(rdma_warmup_mutex_);
+    if (closed_.load() || !client_ || !client_->HasClassicTransport("rdma") ||
+        !http_server_ || rdma_warmup_thread_.joinable()) {
+        LOG(ERROR) << "RDMA endpoint warmup requires a classic RDMA Store with "
+                      "HTTP enabled";
+        return -1;
+    }
+
+    rdma_warmup_thread_ = std::jthread([this](std::stop_token stop) {
+        std::unique_lock lock(rdma_warmup_mutex_);
+        while (rdma_warmup_cv_.wait(lock, stop,
+                                    [this] { return rdma_warmup_busy_; })) {
+            if (stop.stop_requested()) break;
+            lock.unlock();
+            LOG(INFO) << "Starting RDMA endpoint warmup";
+            try {
+                client_->WarmupRdmaEndpoints(stop);
+            } catch (const std::exception &e) {
+                LOG(ERROR) << "RDMA endpoint warmup failed: " << e.what();
+            }
+            lock.lock();
+            rdma_warmup_busy_ = false;
+        }
+    });
+    rdma_warmup_enabled_ = true;
+    LOG(INFO) << "RDMA endpoint warmup available at POST /rdma/warmup";
+    return 0;
+}
+
 tl::expected<void, ErrorCode> RealClient::tearDownAll_internal() {
     // Ensure cleanup executes once across destructor/close/signal paths
     bool expected = false;
@@ -1935,6 +1965,14 @@ tl::expected<void, ErrorCode> RealClient::tearDownAll_internal() {
             return tl::unexpected(shm_rc);
         }
         return {};
+    }
+
+    {
+        std::lock_guard lock(rdma_warmup_mutex_);
+        rdma_warmup_thread_.request_stop();
+    }
+    if (rdma_warmup_thread_.joinable()) {
+        rdma_warmup_thread_.join();
     }
 
     // Drain the prefetch pool before any resource release below. Pool jobs
@@ -2692,6 +2730,30 @@ int RealClient::start_http_server(int port) {
                                std::string(MOONCAKE_DISPLAY_VERSION) + "\"}";
             resp.add_header("Content-Type", "application/json");
             resp.set_status_and_content(status_type::ok, std::move(body));
+        });
+
+    http_server_->set_http_handler<POST>(
+        "/rdma/warmup", [this](coro_http_request &, coro_http_response &resp) {
+            std::lock_guard lock(rdma_warmup_mutex_);
+            if (!rdma_warmup_enabled_) {
+                resp.set_status_and_content(status_type::not_found,
+                                            "Not found");
+                return;
+            }
+            if (closed_.load()) {
+                resp.set_status_and_content(status_type::service_unavailable,
+                                            "Store is closing");
+                return;
+            }
+            if (rdma_warmup_busy_) {
+                resp.set_status_and_content(status_type::conflict,
+                                            "RDMA warmup is in progress");
+                return;
+            }
+            rdma_warmup_busy_ = true;
+            rdma_warmup_cv_.notify_one();
+            resp.set_status_and_content(status_type::accepted,
+                                        "RDMA warmup accepted");
         });
 
     auto ec = http_server_->async_start();

@@ -22,6 +22,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <stop_token>
 #include <string>
 #include <thread>
 #include <string_view>
@@ -64,6 +65,9 @@ class RdmaTransport : public Transport {
                 std::shared_ptr<Topology> topo) override;
 
     const char *getName() const override { return "rdma"; }
+
+    // Warm only peer NIC paths discovered from live endpoints on this TE.
+    void warmupObservedEndpoints(std::stop_token stop);
 
     bool supportsBatchCompletionCounter() const override { return true; }
 

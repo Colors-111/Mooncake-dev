@@ -380,6 +380,15 @@ TEST_F(RdmaEndPointStateTest, WaitingReadyAckIsConnectedButNotReadyToSend) {
     EXPECT_FALSE(endpoint_->readyToSend());
 }
 
+TEST_F(RdmaEndPointStateTest, WarmupSkipsHandshakeWaitingForReadyAck) {
+    RdmaEndPointTestPeer::setStatus(*endpoint_,
+                                    RdmaEndPoint::CONNECTED_WAIT_READY_ACK);
+
+    EXPECT_EQ(ERR_TOO_MANY_REQUESTS, endpoint_->setupConnectionsIfIdle());
+    EXPECT_TRUE(endpoint_->connected());
+    EXPECT_FALSE(endpoint_->readyToSend());
+}
+
 TEST_F(RdmaEndPointStateTest, ConnectedIsReadyToSend) {
     RdmaEndPointTestPeer::setStatus(*endpoint_, RdmaEndPoint::CONNECTED);
 

@@ -20,6 +20,7 @@
 #include <atomic>
 #include <memory>
 #include <optional>
+#include <vector>
 
 #include "rdma_context.h"
 #include "rdma_endpoint.h"
@@ -41,7 +42,9 @@ class EndpointStore {
     virtual std::shared_ptr<RdmaEndPoint> getEndpointByPtr(
         const RdmaEndPoint *endpoint_ptr) = 0;
     virtual std::shared_ptr<RdmaEndPoint> insertEndpoint(
-        const std::string &peer_nic_path, RdmaContext *context, ibv_cq *cq) = 0;
+        const std::string &peer_nic_path, RdmaContext *context, ibv_cq *cq,
+        bool allow_eviction = true) = 0;
+    virtual std::vector<std::string> readyPeerNicPaths() = 0;
     virtual int deleteEndpoint(const std::string &peer_nic_path) = 0;
     // Deletes the endpoint matching endpoint_ptr (by pointer identity, under
     // the store lock -- the pointer is never dereferenced, so a stale/freed
@@ -83,8 +86,9 @@ class FIFOEndpointStore : public EndpointStore {
     std::shared_ptr<RdmaEndPoint> getEndpointByPtr(
         const RdmaEndPoint *endpoint_ptr) override;
     std::shared_ptr<RdmaEndPoint> insertEndpoint(
-        const std::string &peer_nic_path, RdmaContext *context,
-        ibv_cq *cq) override;
+        const std::string &peer_nic_path, RdmaContext *context, ibv_cq *cq,
+        bool allow_eviction = true) override;
+    std::vector<std::string> readyPeerNicPaths() override;
     int deleteEndpoint(const std::string &peer_nic_path) override;
     int deleteEndpointByPtr(
         const RdmaEndPoint *endpoint_ptr,
@@ -126,8 +130,9 @@ class SIEVEEndpointStore : public EndpointStore {
     std::shared_ptr<RdmaEndPoint> getEndpointByPtr(
         const RdmaEndPoint *endpoint_ptr) override;
     std::shared_ptr<RdmaEndPoint> insertEndpoint(
-        const std::string &peer_nic_path, RdmaContext *context,
-        ibv_cq *cq) override;
+        const std::string &peer_nic_path, RdmaContext *context, ibv_cq *cq,
+        bool allow_eviction = true) override;
+    std::vector<std::string> readyPeerNicPaths() override;
     int deleteEndpoint(const std::string &peer_nic_path) override;
     int deleteEndpointByPtr(
         const RdmaEndPoint *endpoint_ptr,

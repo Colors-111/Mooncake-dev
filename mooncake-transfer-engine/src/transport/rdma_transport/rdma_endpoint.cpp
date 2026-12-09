@@ -660,6 +660,14 @@ void RdmaEndPoint::describeNotification(HandShakeDesc &desc) const {
 }
 
 int RdmaEndPoint::setupConnectionsByActive() {
+    return setupConnectionsByActiveImpl(true);
+}
+
+int RdmaEndPoint::setupConnectionsIfIdle() {
+    return setupConnectionsByActiveImpl(false);
+}
+
+int RdmaEndPoint::setupConnectionsByActiveImpl(bool wait_for_existing) {
     HandShakeDesc local_desc, peer_desc;
     std::string peer_server_name, peer_nic_name;
     uint64_t qp_generation = 0;
@@ -671,6 +679,10 @@ int RdmaEndPoint::setupConnectionsByActive() {
         if (readyToSend()) {
             LOG(INFO) << "Connection has been established";
             return 0;
+        }
+
+        if (!wait_for_existing && (!active() || status() != UNCONNECTED)) {
+            return ERR_TOO_MANY_REQUESTS;
         }
 
         qp_generation = qp_generation_;

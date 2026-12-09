@@ -47,7 +47,8 @@ std::shared_ptr<RdmaEndPoint> FIFOEndpointStore::getEndpointByPtr(
 }
 
 std::shared_ptr<RdmaEndPoint> FIFOEndpointStore::insertEndpoint(
-    const std::string &peer_nic_path, RdmaContext *context, ibv_cq *cq) {
+    const std::string &peer_nic_path, RdmaContext *context, ibv_cq *cq,
+    bool allow_eviction) {
     {
         RWSpinlock::ReadGuard guard(endpoint_map_lock_);
         auto iter = endpoint_map_.find(peer_nic_path);
@@ -56,6 +57,8 @@ std::shared_ptr<RdmaEndPoint> FIFOEndpointStore::insertEndpoint(
                       << " already exists in FIFOEndpointStore";
             return iter->second;
         }
+        if (!allow_eviction && endpoint_map_.size() >= max_size_)
+            return nullptr;
     }
     if (!cq) {
         LOG(ERROR) << "Cannot insert endpoint " << peer_nic_path
@@ -81,6 +84,7 @@ std::shared_ptr<RdmaEndPoint> FIFOEndpointStore::insertEndpoint(
         return iter->second;
     }
     if (ret) return nullptr;
+    if (!allow_eviction && endpoint_map_.size() >= max_size_) return nullptr;
 
     while (this->getSize() >= max_size_) evictEndpoint();
 
@@ -89,6 +93,16 @@ std::shared_ptr<RdmaEndPoint> FIFOEndpointStore::insertEndpoint(
     auto it = fifo_list_.end();
     fifo_map_[peer_nic_path] = --it;
     return endpoint;
+}
+
+std::vector<std::string> FIFOEndpointStore::readyPeerNicPaths() {
+    RWSpinlock::ReadGuard guard(endpoint_map_lock_);
+    std::vector<std::string> paths;
+    for (const auto &[path, endpoint] : endpoint_map_) {
+        if (endpoint->active() && endpoint->readyToSend())
+            paths.push_back(path);
+    }
+    return paths;
 }
 
 int FIFOEndpointStore::deleteEndpoint(const std::string &peer_nic_path) {
@@ -237,7 +251,8 @@ std::shared_ptr<RdmaEndPoint> SIEVEEndpointStore::getEndpointByPtr(
 }
 
 std::shared_ptr<RdmaEndPoint> SIEVEEndpointStore::insertEndpoint(
-    const std::string &peer_nic_path, RdmaContext *context, ibv_cq *cq) {
+    const std::string &peer_nic_path, RdmaContext *context, ibv_cq *cq,
+    bool allow_eviction) {
     {
         RWSpinlock::ReadGuard guard(endpoint_map_lock_);
         auto iter = endpoint_map_.find(peer_nic_path);
@@ -246,6 +261,8 @@ std::shared_ptr<RdmaEndPoint> SIEVEEndpointStore::insertEndpoint(
                       << " already exists in SIEVEEndpointStore";
             return iter->second.first;
         }
+        if (!allow_eviction && endpoint_map_.size() >= max_size_)
+            return nullptr;
     }
     if (!cq) {
         LOG(ERROR) << "Cannot insert endpoint " << peer_nic_path
@@ -271,6 +288,7 @@ std::shared_ptr<RdmaEndPoint> SIEVEEndpointStore::insertEndpoint(
         return iter->second.first;
     }
     if (ret) return nullptr;
+    if (!allow_eviction && endpoint_map_.size() >= max_size_) return nullptr;
 
     while (this->getSize() >= max_size_) evictEndpoint();
 
@@ -278,6 +296,16 @@ std::shared_ptr<RdmaEndPoint> SIEVEEndpointStore::insertEndpoint(
     fifo_list_.push_front(peer_nic_path);
     fifo_map_[peer_nic_path] = fifo_list_.begin();
     return endpoint;
+}
+
+std::vector<std::string> SIEVEEndpointStore::readyPeerNicPaths() {
+    RWSpinlock::ReadGuard guard(endpoint_map_lock_);
+    std::vector<std::string> paths;
+    for (const auto &[path, entry] : endpoint_map_) {
+        if (entry.first->active() && entry.first->readyToSend())
+            paths.push_back(path);
+    }
+    return paths;
 }
 
 int SIEVEEndpointStore::deleteEndpoint(const std::string &peer_nic_path) {

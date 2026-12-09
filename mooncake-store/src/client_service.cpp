@@ -35,6 +35,9 @@
 #include "transfer_engine.h"
 #include "topology.h"
 #include "transfer_task.h"
+#ifdef USE_RDMA
+#include "transport/rdma_transport/rdma_transport.h"
+#endif
 #include "transport/transport.h"
 #include "config.h"
 #include "ha/leadership/leader_coordinator_factory.h"
@@ -56,6 +59,15 @@
 #include "storage/distributed/distributed_storage_backend.h"
 
 namespace mooncake {
+
+void Client::WarmupRdmaEndpoints(std::stop_token stop) {
+#ifdef USE_RDMA
+    if (!HasClassicTransport("rdma")) return;
+    auto* rdma =
+        dynamic_cast<RdmaTransport*>(transfer_engine_->getTransport("rdma"));
+    if (rdma) rdma->warmupObservedEndpoints(stop);
+#endif
+}
 
 std::optional<size_t> GetTransportRegistrationLimit(
     const std::string& protocol) {

@@ -1061,14 +1061,14 @@ RdmaContext::findMemoryRegionContaining(uintptr_t addr) const {
 }
 
 std::shared_ptr<RdmaEndPoint> RdmaContext::endpoint(
-    const std::string &peer_nic_path) {
+    const std::string &peer_nic_path, bool allow_eviction) {
     int cq_index = cqIndexForPeer(peer_nic_path);
     if (cq_index < 0) return nullptr;
-    return endpoint(peer_nic_path, cq_index);
+    return endpoint(peer_nic_path, cq_index, allow_eviction);
 }
 
 std::shared_ptr<RdmaEndPoint> RdmaContext::endpoint(
-    const std::string &peer_nic_path, int cq_index) {
+    const std::string &peer_nic_path, int cq_index, bool allow_eviction) {
     if (cq_list_.empty()) {
         LOG(ERROR) << "No CQ available for endpoint on " << deviceName();
         return nullptr;
@@ -1089,10 +1089,15 @@ std::shared_ptr<RdmaEndPoint> RdmaContext::endpoint(
         return endpoint;
     }
 
-    endpoint =
-        endpoint_store_->insertEndpoint(peer_nic_path, this, cq(cq_index));
+    endpoint = endpoint_store_->insertEndpoint(peer_nic_path, this,
+                                               cq(cq_index), allow_eviction);
     endpoint_store_->reclaimEndpoint();
     return endpoint;
+}
+
+std::vector<std::string> RdmaContext::readyPeerNicPaths() {
+    if (!endpoint_store_) return {};
+    return endpoint_store_->readyPeerNicPaths();
 }
 
 std::shared_ptr<RdmaEndPoint> RdmaContext::findEndpoint(

@@ -158,6 +158,10 @@ int main(int argc, char *argv[]) {
         return -1;
     }
 
+    if (FLAGS_enable_http_server && FLAGS_protocol == "rdma") {
+        client_inst->start_rdma_endpoint_warmup();
+    }
+
     auto rpc_bind_host = getHostNameWithoutPort(FLAGS_host);
     coro_rpc::coro_rpc_server server(FLAGS_threads, FLAGS_port, rpc_bind_host);
     RegisterClientRpcService(server, *client_inst);

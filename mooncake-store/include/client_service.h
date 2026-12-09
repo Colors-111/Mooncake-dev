@@ -8,6 +8,7 @@
 #include <mutex>
 #include <optional>
 #include <span>
+#include <stop_token>
 #include <string>
 #include <thread>
 #include <vector>
@@ -831,6 +832,8 @@ class Client {
         return transfer_engine_ && !transfer_engine_->isUsingTent() &&
                transfer_engine_->getTransport(protocol) != nullptr;
     }
+
+    void WarmupRdmaEndpoints(std::stop_token stop);
 
     [[nodiscard]] bool CanUseLocalMemcpy(const std::string& endpoint) const {
         return transfer_submitter_ != nullptr &&

@@ -94,6 +94,8 @@ class RealClient : public PyClient {
     // Factory to create shared instances and auto-register to ResourceTracker
     static std::shared_ptr<RealClient> create();
 
+    int start_rdma_endpoint_warmup();
+
     int setup_real(
         const std::string &local_hostname, const std::string &metadata_server,
         size_t global_segment_size = 1024 * 1024 * 16,
@@ -1314,6 +1316,11 @@ class RealClient : public PyClient {
     void dummy_client_monitor_func();
     int start_dummy_client_monitor();
     void stop_dummy_client_monitor();
+    std::mutex rdma_warmup_mutex_;
+    std::condition_variable_any rdma_warmup_cv_;
+    bool rdma_warmup_enabled_ = false;
+    bool rdma_warmup_busy_ = false;
+    std::jthread rdma_warmup_thread_;
     std::thread dummy_client_monitor_thread_;
     std::atomic<bool> dummy_client_monitor_running_{false};
     static constexpr uint64_t kDummyClientMonitorSleepMs =

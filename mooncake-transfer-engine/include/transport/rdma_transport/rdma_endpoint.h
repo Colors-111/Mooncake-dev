@@ -74,6 +74,7 @@ class RdmaEndPoint : public std::enable_shared_from_this<RdmaEndPoint> {
                   size_t max_wr = 256, size_t max_inline = 64);
 
    private:
+    int setupConnectionsByActiveImpl(bool wait_for_existing);
     int reconstruct();
     int deconstruct();
     int deconstructLocked();
@@ -85,6 +86,8 @@ class RdmaEndPoint : public std::enable_shared_from_this<RdmaEndPoint> {
     Transport::Slice::RdmaCompletionToken autoGidCompletionToken() const;
 
     int setupConnectionsByActive();
+    // Start a handshake without joining or resetting one in flight.
+    int setupConnectionsIfIdle();
 
     int setupConnectionsByActive(const std::string &peer_nic_path) {
         setPeerNicPath(peer_nic_path);

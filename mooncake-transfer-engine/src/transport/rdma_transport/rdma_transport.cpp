@@ -1501,6 +1501,64 @@ RdmaTransport::SegmentID RdmaTransport::getSegmentID(
     return metadata_->getSegmentID(segment_name);
 }
 
+void RdmaTransport::warmupObservedEndpoints(std::stop_token stop) {
+    std::set<std::string> peers;
+    for (const auto &context : context_list_) {
+        if (!context->active()) continue;
+        for (const auto &path : context->readyPeerNicPaths()) {
+            if (getServerNameFromNicPath(path) != rdma_server_name_)
+                peers.insert(path);
+        }
+    }
+
+    size_t reused = 0, connected = 0, deferred = 0, failed = 0;
+    for (const auto &path : peers) {
+        if (stop.stop_requested()) break;
+        for (const auto &context : context_list_) {
+            if (stop.stop_requested()) break;
+            if (!context->active() || context->isConnectPaused(path)) {
+                ++deferred;
+                continue;
+            }
+            std::shared_ptr<RdmaEndPoint> endpoint;
+            {
+                auto lock = context->lockEndpointLifecycle(path);
+                if (!lock.owns_lock()) {
+                    ++deferred;
+                    continue;
+                }
+                endpoint = context->findEndpoint(path);
+                if (endpoint && endpoint->active() && endpoint->readyToSend()) {
+                    ++reused;
+                    continue;
+                }
+                if (!endpoint) {
+                    // Warmup must leave business endpoints in the map.
+                    endpoint = context->endpoint(path, false);
+                }
+            }
+            if (!endpoint) {
+                ++deferred;
+                continue;
+            }
+            // The passive callback and retirement need the lifecycle gate.
+            const int ret = endpoint->setupConnectionsIfIdle();
+            if (!ret && endpoint->active() && endpoint->readyToSend() &&
+                context->findEndpoint(path) == endpoint) {
+                ++connected;
+            } else if (ret == ERR_TOO_MANY_REQUESTS) {
+                ++deferred;
+            } else {
+                ++failed;
+            }
+        }
+    }
+    LOG(INFO) << "RDMA endpoint warmup: peer_nics=" << peers.size()
+              << " local_nics=" << context_list_.size() << " reused=" << reused
+              << " connected=" << connected << " deferred=" << deferred
+              << " failed=" << failed << " stopped=" << stop.stop_requested();
+}
+
 int RdmaTransport::sendNativeNotify(
     const std::string &peer_server_name,
     const TransferMetadata::NotifyDesc &notify) {
