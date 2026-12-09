@@ -1348,12 +1348,7 @@ class MasterService {
 
     // One namespace per tenant id written to, each owning that tenant's object
     // route; a namespace stays put once created (see NamespaceTable).
-    metadata::NamespaceTable namespaces_{[this](const TenantId& tenant_id) {
-        return std::make_unique<metadata::Namespace>(
-            tenant_id, policy_,
-            policy_ == nullptr ? nullptr
-                               : policy_->OnNamespaceCreated(tenant_id));
-    }};
+    metadata::NamespaceTable namespaces_;
     MasterStoreBackend weight_backend_{*this};
     tl::expected<void, ErrorCode> RemoveObject(const std::string& key,
                                                const TenantId& tenant_id,

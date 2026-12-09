@@ -513,6 +513,10 @@ class MasterServiceTestPeer {
                                                    client_id);
     }
 
+    metadata::Namespace* LookupNamespace(const TenantId& tenant_id) const {
+        return service_.namespaces_.Lookup(tenant_id);
+    }
+
     // Resolves the namespace, creating it through the table's factory on first
     // use; the factory hangs the namespace policy's attachment (the tenant's
     // quota account) on it.

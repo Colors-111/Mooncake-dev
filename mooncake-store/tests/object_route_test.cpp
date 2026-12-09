@@ -566,6 +566,41 @@ TEST(ObjectRouteTest, AStripeGivesItsBucketsBackAsItsSlotsGo) {
     EXPECT_TRUE(route.Contains(keys.front()));
 }
 
+TEST(ObjectRouteTest, ReservedBucketsSurviveStripeGrowthAndDrain) {
+    constexpr size_t keys_per_stripe = kShrinkMinBucketCount;
+    ObjectRoute route(nullptr, false,
+                      keys_per_stripe * ObjectRoute::kStripeCount + 1);
+    const size_t stripe = ObjectRouteTestPeer::StripeIndex("reserve_0");
+    const size_t reserved_buckets =
+        ObjectRouteTestPeer::StripeBucketCount(route, stripe);
+    ASSERT_GE(reserved_buckets, keys_per_stripe + 1);
+    for (size_t i = 0; i < ObjectRoute::kStripeCount; ++i) {
+        EXPECT_EQ(ObjectRouteTestPeer::StripeBucketCount(route, i),
+                  reserved_buckets);
+    }
+
+    ASSERT_NE(PublishObject(route, "reserve_0"), 0u);
+    ASSERT_TRUE(TearDownKey(route, "reserve_0"));
+    EXPECT_EQ(ObjectRouteTestPeer::StripeBucketCount(route, stripe),
+              reserved_buckets);
+
+    std::vector<std::string> keys;
+    for (size_t i = 0; keys.size() <= reserved_buckets; ++i) {
+        std::string key = "reserve_" + std::to_string(i);
+        if (ObjectRouteTestPeer::StripeIndex(key) == stripe) {
+            ASSERT_NE(PublishObject(route, key), 0u);
+            keys.push_back(std::move(key));
+        }
+    }
+    ASSERT_GT(ObjectRouteTestPeer::StripeBucketCount(route, stripe),
+              reserved_buckets);
+    for (const auto& key : keys) {
+        ASSERT_TRUE(TearDownKey(route, key));
+    }
+    EXPECT_EQ(ObjectRouteTestPeer::StripeBucketCount(route, stripe),
+              reserved_buckets);
+}
+
 // --- Cursors -----------------------------------------------------------------
 
 TEST(ObjectRouteTest, ReadCursorVisitsEveryObjectOnce) {

@@ -241,6 +241,9 @@ DEFINE_bool(offload_on_evict, false,
             "Defer LOCAL_DISK offload to eviction time instead of PutEnd");
 DEFINE_bool(offload_force_evict, false,
             "Force-evict objects exceeding offload cap without disk offload");
+DEFINE_uint64(metadata_reserve_keys, 0,
+              "Expected key count to reserve across the default namespace's "
+              "metadata shards at startup. 0 disables preallocation");
 DEFINE_uint64(offloading_queue_limit, 50000,
               "Maximum number of objects allowed in the offloading queue per "
               "local disk segment. Increase to allow more objects to be "
@@ -748,6 +751,9 @@ void InitMasterConf(const mooncake::DefaultConfig& default_config,
     default_config.GetBool("enable_disk_eviction",
                            &master_config.enable_disk_eviction,
                            FLAGS_enable_disk_eviction);
+    default_config.GetUInt64("metadata_reserve_keys",
+                             &master_config.metadata_reserve_keys,
+                             FLAGS_metadata_reserve_keys);
     default_config.GetUInt64("quota_bytes", &master_config.quota_bytes,
                              FLAGS_quota_bytes);
     default_config.GetBool("enable_multi_tenants",
@@ -946,6 +952,11 @@ void LoadConfigFromCmdline(mooncake::MasterConfig& master_config,
          !info.is_default) ||
         !conf_set) {
         master_config.offload_force_evict = FLAGS_offload_force_evict;
+    }
+    if ((google::GetCommandLineFlagInfo("metadata_reserve_keys", &info) &&
+         !info.is_default) ||
+        !conf_set) {
+        master_config.metadata_reserve_keys = FLAGS_metadata_reserve_keys;
     }
     if ((google::GetCommandLineFlagInfo("offloading_queue_limit", &info) &&
          !info.is_default) ||
@@ -1611,6 +1622,7 @@ int main(int argc, char* argv[]) {
         << ", kv_events_backend_id=" << master_config.kv_events_backend_id
         << ", offload_on_evict=" << master_config.offload_on_evict
         << ", offload_force_evict=" << master_config.offload_force_evict
+        << ", metadata_reserve_keys=" << master_config.metadata_reserve_keys
         << ", offloading_queue_limit=" << master_config.offloading_queue_limit
         << ", offload_cap_ratio=" << master_config.offload_cap_ratio
         << ", ha_backend_type=" << master_config.ha_backend_type

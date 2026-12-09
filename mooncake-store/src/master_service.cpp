@@ -468,7 +468,15 @@ struct MasterService::KvcsDfsEviction {
 MasterService::MasterService() : MasterService(MasterServiceConfig()) {}
 
 MasterService::MasterService(const MasterServiceConfig& config)
-    : graceful_unmount_scheduler_(
+    : namespaces_([this, reserve_keys = config.metadata_reserve_keys](
+                      const TenantId& tenant_id) {
+          return std::make_unique<metadata::Namespace>(
+              tenant_id, policy_,
+              policy_ == nullptr ? nullptr
+                                 : policy_->OnNamespaceCreated(tenant_id),
+              nullptr, tenant_id.IsDefault() ? reserve_keys : 0);
+      }),
+      graceful_unmount_scheduler_(
           [this](const GracefulUnmountDeadlineRecord& record) {
               auto result =
                   this->UnmountSegment(record.segment_id, record.client_id);
@@ -759,6 +767,11 @@ MasterService::MasterService(const MasterServiceConfig& config)
                     toString(err)));
             }
         }
+    }
+
+    // Preallocate before workers or an HA snapshot restore can use the route.
+    if (config.metadata_reserve_keys != 0) {
+        (void)namespaces_.GetOrCreate(TenantId::Default());
     }
 
     CHECK(client_sessions_.AddListener([this](const ClientSessionEvent& event) {

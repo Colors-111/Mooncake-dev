@@ -190,6 +190,7 @@ using SlotMap = std::unordered_map<std::string, KeySlot, TransparentStringHash,
 struct Stripe {
     mutable std::shared_mutex lock;
     SlotMap slots;
+    size_t reserved_buckets = 0;
 };
 
 // A counted hold on a slot. A slot that holds no object stays in the route's
@@ -258,7 +259,7 @@ inline void SlotHandle::reset() noexcept {
         // for good. Rehashing moves no node, so the slots guards point at stay
         // put; only map iterators, which a cursor holds under the shared
         // stripe lock, are invalidated.
-        ShrinkBucketsIfSparse(stripe->slots);
+        ShrinkBucketsIfSparse(stripe->slots, stripe->reserved_buckets);
     }
 }
 
@@ -383,11 +384,22 @@ class ObjectRoute {
     static constexpr size_t kStripeCount = 1024;
 
     // `observer`, when set, outlives the route; it hears of read releases
-    // only when `report_reads` is set.
+    // only when `report_reads` is set. Any reserved capacity is distributed
+    // evenly across the stripes and retained as their shrink floor.
     explicit ObjectRoute(RouteObserver* observer = nullptr,
-                         bool report_reads = false)
+                         bool report_reads = false, size_t reserve_keys = 0)
         : observer_(observer),
-          report_reads_(observer != nullptr && report_reads) {}
+          report_reads_(observer != nullptr && report_reads) {
+        if (reserve_keys == 0) {
+            return;
+        }
+        const size_t keys_per_stripe =
+            reserve_keys / kStripeCount + (reserve_keys % kStripeCount != 0);
+        for (auto& stripe : stripes_) {
+            stripe.slots.reserve(keys_per_stripe);
+            stripe.reserved_buckets = stripe.slots.bucket_count();
+        }
+    }
     ObjectRoute(const ObjectRoute&) = delete;
     ObjectRoute& operator=(const ObjectRoute&) = delete;
 

@@ -2,6 +2,7 @@
 #include "common/shrink_buckets.h"
 #include "config/replica_selection_config.h"
 #include "master_service/master_service_test_peer.h"
+#include "object_test_helpers.h"
 #include "rpc_service.h"
 #include "storage/distributed/kvcs/kvcs_capacity_provider.h"
 #include "storage/distributed/kvcs/kvcs_driver.h"
@@ -2865,6 +2866,38 @@ TEST_F(MasterServiceTest, UnmountSegmentPerformance) {
               << "Keys created: " << kNumKeys << "\n"
               << "Creation time: " << total_create_duration.count() << "ms\n"
               << "Unmount time: " << unmount_duration.count() << "ms\n";
+}
+
+TEST(MasterMetadataReserveTest, StartsWithOnlyDefaultNamespaceReserved) {
+    constexpr size_t keys_per_stripe = 64;
+    MasterServiceConfig config;
+    config.metadata_reserve_keys =
+        keys_per_stripe * route::ObjectRoute::kStripeCount;
+    MasterService service(config);
+    MasterServiceTestPeer peer(service);
+    auto* default_namespace = peer.LookupNamespace(TenantId::Default());
+    ASSERT_NE(default_namespace, nullptr);
+    EXPECT_EQ(default_namespace->objects.ObjectCount(), 0u);
+    EXPECT_GE(
+        ObjectRouteTestPeer::StripeBucketCount(default_namespace->objects, 0),
+        keys_per_stripe);
+
+    const TenantId other("other");
+    ASSERT_EQ(peer.LookupNamespace(other), nullptr);
+    auto& other_namespace = peer.GetOrCreateNamespace(other);
+    EXPECT_LT(
+        ObjectRouteTestPeer::StripeBucketCount(other_namespace.objects, 0),
+        keys_per_stripe);
+}
+
+TEST(MasterMetadataReserveTest, ConfigSurvivesStandaloneAndHaConversion) {
+    MasterConfig config{};
+    config.metadata_reserve_keys = 123456;
+    const MasterServiceConfig standalone(WrappedMasterServiceConfig(config, 0));
+    const MasterServiceSupervisorConfig supervisor(config);
+    const MasterServiceConfig ha(WrappedMasterServiceConfig(supervisor, 1));
+    EXPECT_EQ(standalone.metadata_reserve_keys, config.metadata_reserve_keys);
+    EXPECT_EQ(ha.metadata_reserve_keys, config.metadata_reserve_keys);
 }
 
 TEST_F(MasterServiceTest, ShrinkBucketsIfSparseThresholds) {

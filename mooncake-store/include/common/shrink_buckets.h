@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 
 namespace mooncake {
@@ -16,10 +17,12 @@ namespace mooncake {
 inline constexpr size_t kShrinkMinBucketCount = 1024;
 
 template <typename UnorderedContainer>
-void ShrinkBucketsIfSparse(UnorderedContainer& container) {
-    if (container.bucket_count() > kShrinkMinBucketCount &&
+void ShrinkBucketsIfSparse(UnorderedContainer& container,
+                           size_t min_bucket_count = 0) {
+    if (container.bucket_count() >
+            std::max(kShrinkMinBucketCount, min_bucket_count) &&
         container.size() < container.bucket_count() / 4) {
-        container.rehash(container.size() * 2);
+        container.rehash(std::max(container.size() * 2, min_bucket_count));
     }
 }
 
